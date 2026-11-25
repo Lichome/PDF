@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PDF 阅读器</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #eeeeee;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    font-family: "Microsoft YaHei", sans-serif;
+    overflow: hidden;
+  }
+
+  #toolbar {
+    width: 100%;
+    background: #3c3c3c;
+    padding: 8px 16px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 12px;
+    color: #fff;
+    font-size: 14px;
+    box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+    z-index: 10;
+    flex-wrap: wrap;
+  }
+  #toolbar button {
+    padding: 6px 14px;
+    border: none;
+    border-radius: 4px;
+    background: #0078d4;
+    color: #fff;
+    cursor: pointer;
+    font-size: 14px;
+    transition: background 0.2s;
+    white-space: nowrap;
+  }
+  #toolbar button:hover { background: #1a8ae0; }
+  #toolbar button:disabled { background: #666; cursor: default; opacity: 0.6; }
+  #file-input { display: none; }
+  #btn-open { background: #28a745 !important; }
+  #btn-open:hover { background: #218838 !important; }
+  #file-name {
+    color: #aaa;
+    font-size: 13px;
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  #size-control {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: #ccc;
+    font-size: 13px;
+  }
+  #size-control input[type="range"] {
+    width: 140px;
+    cursor: pointer;
+  }
+  #size-value {
+    min-width: 35px;
+    text-align: right;
+    color: #fff;
+    font-weight: bold;
+  }
+
+  #thumbnail-grid {
+    flex: 1;
+    overflow-y: auto;
+    padding: 1px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, var(--thumb-width, 100px));
+    gap: 3px;
+    justify-content: center;
+    align-content: start;
+  }
+  #thumbnail-grid::-webkit-scrollbar { width: 8px; }
+  #thumbnail-grid::-webkit-scrollbar-thumb { background: #555; border-radius: 4px; }
+
+  .thumb-item {
+    cursor: pointer;
+    border: 3px solid transparent;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #333;
+    transition: border-color 0.2s, transform 0.15s;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+  }
+  .thumb-item:hover {
+    border-color: #666;
+    transform: scale(1.02);
+  }
+  .thumb-item.active {
+    border-color: #0078d4;
+    box-shadow: 0 0 12px rgba(0,120,212,0.5);
+  }
+  .thumb-item canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .thumb-label {
+    text-align: center;
+    color: #999;
+    font-size: 8px;
+    padding: 6px 0 8px;
+  }
+
+  #loading-msg {
+    color: #fff;
+    font-size: 18px;
+    text-align: center;
+    margin-top: 80px;
+  }
+</style>
+</head>
+<body>
+
+<div id="toolbar">
+  <input type="file" id="file-input" accept=".pdf,application/pdf" />
+  <button id="btn-open">📂 打开 PDF</button>
+  <span id="file-name">未选择文件</span>
+  <span style="color:#666;">|</span>
+  <div id="size-control">
+    <span>缩小</span>
+    <input type="range" id="size-slider" min="10" max="200" value="100" />
+    <span>放大</span>
+    <span id="size-value">100px</span>
+  </div>
+</div>
+
+<div id="thumbnail-grid">
+  <div id="loading-msg">[PDF]</div>
+</div>
+
+
+<script>
+let pdfDoc = null;
+let currentThumbScale = 0.5;
+let thumbWidth = 100;
+
+const grid = document.getElementById("thumbnail-grid");
+const loadingMsg = document.getElementById("loading-msg");
+const fileNameSpan = document.getElementById("file-name");
+const fileInput = document.getElementById("file-input");
+const sizeSlider = document.getElementById("size-slider");
+const sizeValue = document.getElementById("size-value");
+
+function initPDFJS() {
+  if (typeof pdfjsLib !== 'undefined') {
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+    ready();
+  } else {
+    const script = document.createElement('script');
+    script.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+    script.onload = function() {
+      pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+      ready();
+    };
+    script.onerror = function() {
+      loadingMsg.textContent = "错误：无法加载 PDF.js 库，请检查网络连接。";
+      loadingMsg.style.color = "#ff4d4f";
+    };
+    document.head.appendChild(script);
+  }
+}
+
+function ready() {
+  loadingMsg.textContent = "[PDF]";
+  loadingMsg.style.color = "#fff";
+
+  document.getElementById("btn-open").addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+      alert("请选择 PDF 文件！");
+      return;
+    }
+    fileNameSpan.textContent = file.name;
+    loadPDF(file);
+  });
+
+  sizeSlider.addEventListener("input", () => {
+    thumbWidth = parseInt(sizeSlider.value);
+    sizeValue.textContent = thumbWidth + "px";
+    grid.style.setProperty("--thumb-width", thumbWidth + "px");
+  });
+}
+
+async function loadPDF(file) {
+  loadingMsg.style.display = "block";
+  loadingMsg.style.color = "#fff";
+  loadingMsg.textContent = "正在加载...";
+  grid.innerHTML = "";
+  grid.appendChild(loadingMsg);
+
+  pdfDoc = null;
+
+  try {
+    const arrayBuffer = await file.arrayBuffer();
+    const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+
+    loadingTask.onProgress = function(progress) {
+      if (progress.total) {
+        const percent = Math.round((progress.loaded / progress.total) * 100);
+        loadingMsg.textContent = "正在加载: " + percent + "%";
+      }
+    };
+
+    pdfDoc = await loadingTask.promise;
+    loadingMsg.style.display = "none";
+    await generateThumbnails();
+
+  } catch (error) {
+    console.error(error);
+    loadingMsg.style.display = "block";
+    loadingMsg.style.color = "#ff4d4f";
+    loadingMsg.textContent = "加载失败: " + error.message;
+  }
+}
+
+async function generateThumbnails() {
+  grid.innerHTML = "";
+  const totalPages = pdfDoc.numPages;
+
+  for (let i = 1; i <= totalPages; i++) {
+    const page = await pdfDoc.getPage(i);
+    const viewport = page.getViewport({ scale: currentThumbScale });
+
+    const thumbCanvas = document.createElement("canvas");
+    thumbCanvas.width = viewport.width;
+    thumbCanvas.height = viewport.height;
+    const thumbCtx = thumbCanvas.getContext("2d");
+
+    await page.render({ canvasContext: thumbCtx, viewport }).promise;
+
+    const item = document.createElement("div");
+    item.className = "thumb-item";
+    item.dataset.page = i;
+    item.appendChild(thumbCanvas);
+
+    const label = document.createElement("div");
+    label.className = "thumb-label";
+    label.textContent = "第" + i + "页";
+    item.appendChild(label);
+
+    item.addEventListener("click", () => {
+      grid.querySelectorAll(".thumb-item").forEach(el => el.classList.remove("active"));
+      item.classList.add("active");
+    });
+
+    grid.appendChild(item);
+  }
+}
+
+initPDFJS();
+</script>
+</body>
+</html>
